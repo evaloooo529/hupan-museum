@@ -560,9 +560,10 @@ async function githubSave(payload, opts = {}) {
   const localById = new Map((payload.shows || []).filter((show) => show?.id && !show._unpublished).map((show) => [show.id, show]));
   const remoteSumById = new Map((remoteIndex.shows || []).filter((row) => row?.id).map((row) => [row.id, row]));
   const writeIds = opts.indexOnly ? new Set() : new Set(opts.ids || [...localById.keys()]);
+  const removed = new Set(opts.removedIds || []);
   const merged = new Map();
   for (const [id, sum] of remoteSumById) {
-    if (localById.has(id) || knownShowIds.has(id)) continue;
+    if (removed.has(id) || localById.has(id)) continue;
     merged.set(id, stubShow(sum));
   }
   for (const show of payload.shows || []) {
@@ -2002,7 +2003,7 @@ function deleteShow(id) {
   }
   saveStore();
   renderShows();
-  pushListed({ indexOnly: true });
+  pushListed({ indexOnly: true, removedIds: [id] });
 }
 
 function exportLocalShows() {
@@ -2052,17 +2053,26 @@ async function importLocalShows(file) {
     return;
   }
   persistActive();
-  const combined = unionArchives({ shows, activeId }, remote);
-  combined.shows.forEach((show) => {
-    show._unpublished = false;
-    show._partial = false;
-  });
-  rememberKnownShows(combined.shows);
-  await writeLocalArchive(combined);
-  applyStored(combined);
-  const ids = combined.shows.filter((show) => show?.id && !show._partial).map((show) => show.id);
-  setMessage(`已导入 ${remote.shows.length} 场，正在上传到云端…`);
-  await pushListed({ ids });
+  const localIds = new Set((shows || []).map((show) => show?.id).filter(Boolean));
+  const added = [];
+  for (const show of remote.shows) {
+    const copy = JSON.parse(showFileBody(show));
+    if (localIds.has(copy.id)) {
+      copy.id = newId();
+      copy.name = `${copy.name || "未命名展览"}（导入）`;
+    }
+    copy._unpublished = false;
+    copy._partial = false;
+    if (!Array.isArray(copy.layout)) copy.layout = baseLayout.map((spot) => ({ ...spot }));
+    shows.unshift(copy);
+    localIds.add(copy.id);
+    added.push(copy.id);
+  }
+  const payload = listedPayload();
+  await writeLocalArchive(payload);
+  applyStored(payload);
+  setMessage(`已加入 ${added.length} 场。本机原来的展览都还在。正在把新加入的展览上传…`);
+  await pushListed({ ids: added });
 }
 
 async function uploadCurrentShow() {
