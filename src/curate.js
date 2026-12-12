@@ -69,7 +69,7 @@ function setMessage(text) {
 
 function persistActive() {
   const show = currentShow();
-  if (!show || show._partial) return;
+  if (!show || show._partial || show._stale) return;
   show.layout = captureLayout();
   show.updatedAt = Date.now();
 }
@@ -240,8 +240,8 @@ function explainGithub(err) {
   if (err?.code === "missing") return "这个令牌看不到私有仓库 hupan-museum-shows。请确认授权的是这个私有仓库，而不是公开的网站仓库。";
   if (err?.code === "rate") return "GitHub 暂时限制了请求次数，请等一两分钟再打开或同步。";
   if (err?.code === "large" || /too large|too_large/i.test(msg)) return "策展存档比较大，读取时失败了。请再试一次，或换一个网络。";
-  if (/Failed to fetch|NetworkError|Load failed|AbortError|timeout|network/i.test(msg)) {
-    return "暂时连不上 GitHub。本机展览还在，请稍后再同步；新设备请换网络后重试。";
+  if (err?.code === "offline" || err?.name === "AbortError" || /Failed to fetch|NetworkError|Load failed|AbortError|timeout|network|aborted/i.test(msg)) {
+    return "这台设备连不上 GitHub。国内网络一般要挂 VPN，才能把展览同步到云端。";
   }
   if (/QuotaExceeded/i.test(msg)) return "这台设备的浏览器存储已满，连上后可能无法把展览缓存在本地。";
   if (err?.detail) return `没能同步策展存档：${err.detail}`;
@@ -297,9 +297,17 @@ async function githubRequest(path, options = {}) {
       lastErr = err;
     } catch (err) {
       if (err.code === "bad" || err.code === "perm" || err.code === "missing") throw err;
-      lastErr = err;
-      if (!isRetryable(err) && err.code && err.code !== "fail") throw err;
-      if (attempt === 1) throw err;
+      const offline = err.name === "AbortError" || err.name === "TypeError" || /Failed to fetch|NetworkError|Load failed|aborted/i.test(String(err.message || ""));
+      if (offline) {
+        const net = new Error("github");
+        net.code = "offline";
+        lastErr = net;
+        if (attempt === 1) throw net;
+      } else {
+        lastErr = err;
+        if (!isRetryable(err) && err.code && err.code !== "fail") throw err;
+        if (attempt === 1) throw err;
+      }
     }
     await waitMs(lastErr?.code === "rate" ? 2500 * (attempt + 1) : 800 * (attempt + 1));
   }
@@ -331,6 +339,23 @@ function pickShow(a, b) {
   return (a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b;
 }
 
+function mergeLoadedShow(localShow, remoteShow) {
+  if (!remoteShow) return localShow;
+  if (!localShow) return remoteShow;
+  if ((remoteShow.updatedAt || 0) > (localShow.updatedAt || 0) && remoteShow._partial && !localShow._partial) {
+    return {
+      ...localShow,
+      _stale: true,
+      name: remoteShow.name || localShow.name,
+      updatedAt: remoteShow.updatedAt,
+      workCount: remoteShow.workCount,
+      decorCount: remoteShow.decorCount,
+      installCount: remoteShow.installCount,
+    };
+  }
+  return pickShow(localShow, remoteShow);
+}
+
 function unionArchives(local, remote) {
   const byId = new Map();
   for (const show of remote.shows || []) {
@@ -338,7 +363,7 @@ function unionArchives(local, remote) {
   }
   for (const show of local.shows || []) {
     if (!show?.id) continue;
-    byId.set(show.id, pickShow(show, byId.get(show.id)));
+    byId.set(show.id, mergeLoadedShow(show, byId.get(show.id)));
   }
   return {
     shows: [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
@@ -390,6 +415,7 @@ function showFileBody(show) {
   const copy = { ...show };
   delete copy._unpublished;
   delete copy._partial;
+  delete copy._stale;
   delete copy.workCount;
   delete copy.decorCount;
   delete copy.installCount;
@@ -679,7 +705,7 @@ async function pushListed(opts = {}) {
   await writeLocalArchive(payload);
   if (!githubConfig()) {
     if (hostedOnGithub()) {
-      setMessage("已写入本机策展列表。连接 GitHub 后才能同步到其他设备。");
+      setMessage("没有传到云端。请先连接 GitHub。展览还在这台设备上。");
       return;
     }
     try {
@@ -703,7 +729,8 @@ async function pushListed(opts = {}) {
   try {
     const merged = await githubSave(payload, opts);
     if (merged) rememberKnownShows(merged.shows);
-    setMessage("已保存进策展列表，其他设备刷新后可以看到。");
+    setMessage("已传到云端，其他设备刷新后可以看到。");
+    return true;
   } catch (err) {
     if (err.code === "bad") {
       cachedRepo = null;
@@ -717,7 +744,8 @@ async function pushListed(opts = {}) {
       setMessage("当前令牌不能写入。请把 Contents 设为 Read and write 后重新连接。本机这次修改已经记下。");
       return;
     }
-    setMessage(`${explainGithub(err)} 本机列表已记下，其他设备稍后再刷新。`);
+    setMessage(`${explainGithub(err)} 这次没有传到云端，展览还在这台设备上。`);
+    return false;
   }
 }
 
@@ -1878,9 +1906,10 @@ function renderShows() {
   list.innerHTML = listedShows()
     .map((show) => {
       const when = formatWhen(show.updatedAt || show.createdAt);
-      const workN = show._partial ? show.workCount ?? "…" : show.works.filter((work) => !work.poster).length;
-      const decorCount = show._partial ? show.decorCount || 0 : (Array.isArray(show.decorations) ? show.decorations.length : 0);
-      const installCount = show._partial ? show.installCount || 0 : (Array.isArray(show.installations) ? show.installations.length : 0);
+      const pending = show._partial || show._stale;
+      const workN = pending ? show.workCount ?? "…" : show.works.filter((work) => !work.poster).length;
+      const decorCount = pending ? show.decorCount || 0 : (Array.isArray(show.decorations) ? show.decorations.length : 0);
+      const installCount = pending ? show.installCount || 0 : (Array.isArray(show.installations) ? show.installations.length : 0);
       return `<article class="show-card${show.id === activeId ? " active" : ""}" data-show="${show.id}">
         <button type="button" class="show-open" data-act="open">
           <strong>${escapeHtml(show.name)}</strong>
@@ -1944,7 +1973,7 @@ function createShow(name) {
 }
 
 async function fillShowFromGithub(show) {
-  if (!show?._partial) return show;
+  if (!show?._partial && !show?._stale) return show;
   const file = await githubGetFile(showFilePath(show.id));
   if (file.missing) {
     show._partial = false;
@@ -1956,6 +1985,7 @@ async function fillShowFromGithub(show) {
   const full = JSON.parse(file.text);
   Object.assign(show, full);
   show._partial = false;
+  show._stale = false;
   fileShas.set(showFilePath(show.id), file.sha);
   await writeLocalArchive(listedPayload());
   return show;
@@ -1970,7 +2000,7 @@ async function openShow(id) {
     abandonUnpublished();
   }
   if (!show._partial) persistActive();
-  if (show._partial) {
+  if (show._partial || show._stale) {
     setMessage("正在打开展览…");
     try {
       await fillShowFromGithub(show);
@@ -2006,87 +2036,24 @@ function deleteShow(id) {
   pushListed({ indexOnly: true, removedIds: [id] });
 }
 
-function exportLocalShows() {
-  persistActive();
-  const pack = (shows || [])
-    .filter((show) => show?.id && !show._partial)
-    .map((show) => JSON.parse(showFileBody({ ...show, _unpublished: false })));
-  if (!pack.length) {
-    setMessage("这台设备上还没有可以导出的展览。");
-    return;
-  }
-  const blob = new Blob([JSON.stringify({ shows: pack, activeId }, null, 2)], { type: "application/json" });
-  const stamp = new Date();
-  const name = `湖畔策展-${stamp.getMonth() + 1}月${stamp.getDate()}日.json`;
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  setMessage(`已导出 ${pack.length} 场展览。请把这个文件发到电脑，再点「导入」。`);
-}
-
-function parseImportedArchive(text) {
-  const parsed = JSON.parse(text);
-  if (Array.isArray(parsed)) return { shows: parsed, activeId: null };
-  if (parsed && Array.isArray(parsed.shows)) return { shows: parsed.shows, activeId: parsed.activeId || null };
-  throw new Error("format");
-}
-
-async function importLocalShows(file) {
-  let incoming;
-  try {
-    incoming = parseImportedArchive(await file.text());
-  } catch {
-    setMessage("这个文件不是策展存档，请用平板上「导出本机」得到的 json。");
-    return;
-  }
-  const remote = {
-    shows: (incoming.shows || []).filter((show) => show?.id && Array.isArray(show.works)),
-    activeId: incoming.activeId || null,
-  };
-  if (!remote.shows.length) {
-    setMessage("文件里没有展览。");
-    return;
-  }
-  persistActive();
-  const localIds = new Set((shows || []).map((show) => show?.id).filter(Boolean));
-  const added = [];
-  for (const show of remote.shows) {
-    const copy = JSON.parse(showFileBody(show));
-    if (localIds.has(copy.id)) {
-      copy.id = newId();
-      copy.name = `${copy.name || "未命名展览"}（导入）`;
-    }
-    copy._unpublished = false;
-    copy._partial = false;
-    if (!Array.isArray(copy.layout)) copy.layout = baseLayout.map((spot) => ({ ...spot }));
-    shows.unshift(copy);
-    localIds.add(copy.id);
-    added.push(copy.id);
-  }
-  const payload = listedPayload();
-  await writeLocalArchive(payload);
-  applyStored(payload);
-  setMessage(`已加入 ${added.length} 场。本机原来的展览都还在。正在把新加入的展览上传…`);
-  await pushListed({ ids: added });
-}
-
 async function uploadCurrentShow() {
-  persistActive();
   const show = currentShow();
   if (!show) return;
   const button = document.getElementById("upload-show");
   if (button) button.disabled = true;
-  show._unpublished = false;
-  show.updatedAt = Date.now();
-  saveStore();
-  renderShows();
   try {
+    if (show._partial || show._stale) {
+      setMessage("正在取回云端的这场展览…");
+      await fillShowFromGithub(show);
+    }
+    persistActive();
+    show._unpublished = false;
+    show.updatedAt = Date.now();
+    saveStore();
+    renderShows();
     await pushListed({ ids: [show.id] });
+  } catch (err) {
+    setMessage(`${explainGithub(err)} 这次没有传到云端，展览还在这台设备上。`);
   } finally {
     if (button) button.disabled = false;
   }
@@ -2118,15 +2085,6 @@ function bindShows() {
 
   document.getElementById("open-show-dialog").addEventListener("click", () => openShowDialog(null));
   document.getElementById("upload-show")?.addEventListener("click", () => uploadCurrentShow());
-  document.getElementById("export-shows")?.addEventListener("click", () => exportLocalShows());
-  document.getElementById("import-shows")?.addEventListener("click", () => {
-    document.getElementById("import-shows-file")?.click();
-  });
-  document.getElementById("import-shows-file")?.addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (file) importLocalShows(file);
-  });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
       dialog.hidden = true;
@@ -4051,7 +4009,7 @@ function applyStored(stored) {
   shows.forEach(normalizeDecorations);
   shows.forEach(normalizeInstallations);
   const show = currentShow();
-  if (show && !show._partial) {
+  if (show && !show._partial && !show._stale) {
     works = show.works;
     decors = show.decorations;
     installs = show.installations;
