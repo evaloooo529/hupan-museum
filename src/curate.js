@@ -69,7 +69,7 @@ function setMessage(text) {
 
 function persistActive() {
   const show = currentShow();
-  if (!show) return;
+  if (!show || show._partial) return;
   show.layout = captureLayout();
   show.updatedAt = Date.now();
 }
@@ -1961,18 +1961,14 @@ async function fillShowFromGithub(show) {
 }
 
 async function openShow(id) {
-  if (id === activeId) {
-    setStudio(true);
-    return;
-  }
+  const show = shows.find((item) => item.id === id);
+  if (!show) return;
   const draft = currentShow();
-  if (draft?._unpublished) {
+  if (draft?._unpublished && draft.id !== id) {
     if (!confirm("还没有上传到策展列表，打开其他展览后这次布置会丢掉。确定打开？")) return;
     abandonUnpublished();
   }
-  persistActive();
-  const show = shows.find((item) => item.id === id);
-  if (!show) return;
+  if (!show._partial) persistActive();
   if (show._partial) {
     setMessage("正在打开展览…");
     try {
@@ -4045,7 +4041,7 @@ function applyStored(stored) {
   shows.forEach(normalizeDecorations);
   shows.forEach(normalizeInstallations);
   const show = currentShow();
-  if (show) {
+  if (show && !show._partial) {
     works = show.works;
     decors = show.decorations;
     installs = show.installations;
@@ -4056,10 +4052,13 @@ function applyStored(stored) {
     publishSpots();
     if (stored.legacy || stored.upload) saveStore();
   } else {
-    activeId = null;
     works = [];
     decors = [];
     installs = [];
+    applyLayout(baseLayout);
+    clearAllArt();
+    clearInstallMeshes();
+    publishSpots();
   }
   setStudio(false);
   renderShows();
