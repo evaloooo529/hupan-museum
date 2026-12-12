@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="gallery-data-repo" content="evaloooo529/hupan-museum-shows" />
     <title>湖畔美术馆</title>
-    <link rel="stylesheet" href="./src/style.css?v=light46" />
+    <link rel="stylesheet" href="./src/style.css?v=light47" />
     <script type="importmap">
       {
         "imports": {
@@ -74,7 +74,12 @@
           </section>
           <section id="section-curate" hidden>
             <h1 id="curate-title">虚拟策展</h1>
-            <button type="button" class="tool" id="open-show-dialog">新建展览</button>
+            <div id="curate-list-actions">
+              <button type="button" class="tool" id="open-show-dialog">新建展览</button>
+              <button type="button" class="tool" id="export-shows">导出本机</button>
+              <button type="button" class="tool" id="import-shows">导入</button>
+              <input id="import-shows-file" type="file" accept="application/json,.json" hidden />
+            </div>
             <h2 id="show-list-title" class="show-list-title">展览列表</h2>
             <p id="curate-msg" class="form-msg"></p>
             <div id="show-list" class="show-list"></div>
@@ -231,6 +236,6 @@
         <button class="primary" type="submit">连接</button>
       </form>
     </div>
-    <script type="module" src="./src/main.js?v=light70"></script>
+    <script type="module" src="./src/main.js?v=light71"></script>
   </body>
 </html>

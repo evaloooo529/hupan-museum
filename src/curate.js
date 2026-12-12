@@ -1843,6 +1843,8 @@ function setStudio(open) {
   document.getElementById("show-studio").hidden = !open;
   const upload = document.getElementById("upload-show");
   if (upload) upload.hidden = !open;
+  const listActions = document.getElementById("curate-list-actions");
+  if (listActions) listActions.hidden = open;
   document.getElementById("open-show-dialog").hidden = open;
   document.getElementById("show-list-title").hidden = open;
   document.getElementById("show-dialog").hidden = true;
@@ -2007,6 +2009,66 @@ function deleteShow(id) {
   pushListed({ indexOnly: true });
 }
 
+function exportLocalShows() {
+  persistActive();
+  const pack = (shows || [])
+    .filter((show) => show?.id && !show._partial)
+    .map((show) => JSON.parse(showFileBody({ ...show, _unpublished: false })));
+  if (!pack.length) {
+    setMessage("这台设备上还没有可以导出的展览。");
+    return;
+  }
+  const blob = new Blob([JSON.stringify({ shows: pack, activeId }, null, 2)], { type: "application/json" });
+  const stamp = new Date();
+  const name = `湖畔策展-${stamp.getMonth() + 1}月${stamp.getDate()}日.json`;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setMessage(`已导出 ${pack.length} 场展览。请把这个文件发到电脑，再点「导入」。`);
+}
+
+function parseImportedArchive(text) {
+  const parsed = JSON.parse(text);
+  if (Array.isArray(parsed)) return { shows: parsed, activeId: null };
+  if (parsed && Array.isArray(parsed.shows)) return { shows: parsed.shows, activeId: parsed.activeId || null };
+  throw new Error("format");
+}
+
+async function importLocalShows(file) {
+  let incoming;
+  try {
+    incoming = parseImportedArchive(await file.text());
+  } catch {
+    setMessage("这个文件不是策展存档，请用平板上「导出本机」得到的 json。");
+    return;
+  }
+  const remote = {
+    shows: (incoming.shows || []).filter((show) => show?.id && Array.isArray(show.works)),
+    activeId: incoming.activeId || null,
+  };
+  if (!remote.shows.length) {
+    setMessage("文件里没有展览。");
+    return;
+  }
+  persistActive();
+  const combined = unionArchives({ shows, activeId }, remote);
+  combined.shows.forEach((show) => {
+    show._unpublished = false;
+    show._partial = false;
+  });
+  rememberKnownShows(combined.shows);
+  await writeLocalArchive(combined);
+  applyStored(combined);
+  const ids = combined.shows.filter((show) => show?.id && !show._partial).map((show) => show.id);
+  setMessage(`已导入 ${remote.shows.length} 场，正在上传到云端…`);
+  await pushListed({ ids });
+}
+
 async function uploadCurrentShow() {
   persistActive();
   const show = currentShow();
@@ -2050,6 +2112,15 @@ function bindShows() {
 
   document.getElementById("open-show-dialog").addEventListener("click", () => openShowDialog(null));
   document.getElementById("upload-show")?.addEventListener("click", () => uploadCurrentShow());
+  document.getElementById("export-shows")?.addEventListener("click", () => exportLocalShows());
+  document.getElementById("import-shows")?.addEventListener("click", () => {
+    document.getElementById("import-shows-file")?.click();
+  });
+  document.getElementById("import-shows-file")?.addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) importLocalShows(file);
+  });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
       dialog.hidden = true;
