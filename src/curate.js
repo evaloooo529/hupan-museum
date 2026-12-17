@@ -240,8 +240,9 @@ function explainGithub(err) {
   if (err?.code === "missing") return "这个令牌看不到私有仓库 hupan-museum-shows。请确认授权的是这个私有仓库，而不是公开的网站仓库。";
   if (err?.code === "rate") return "GitHub 暂时限制了请求次数，请等一两分钟再打开或同步。";
   if (err?.code === "large" || /too large|too_large/i.test(msg)) return "策展存档比较大，读取时失败了。请再试一次，或换一个网络。";
+  if (err?.code === "timeout") return "上传传到一半被中断了。请保持 VPN 连接，留在这一页再点一次「上传」。";
   if (err?.code === "offline" || err?.name === "AbortError" || /Failed to fetch|NetworkError|Load failed|AbortError|timeout|network|aborted/i.test(msg)) {
-    return "这台设备连不上 GitHub。国内网络一般要挂 VPN，才能把展览同步到云端。";
+    return "请求没有到达 GitHub。请用 Safari 打开网页，确认 VPN 对这个浏览器生效后再点「上传」。";
   }
   if (/QuotaExceeded/i.test(msg)) return "这台设备的浏览器存储已满，连上后可能无法把展览缓存在本地。";
   if (err?.detail) return `没能同步策展存档：${err.detail}`;
@@ -265,11 +266,13 @@ async function githubRequest(path, options = {}) {
   }
   const allowed = options.allowStatuses || [];
   const { allowStatuses: _allow, ...rest } = options;
+  const bodySize = typeof rest.body === "string" ? rest.body.length : 0;
+  const timeoutMs = bodySize >= 900000 ? 180000 : bodySize >= 200000 ? 120000 : bodySize > 0 ? 60000 : 45000;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 20000);
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
       let res;
       try {
         res = await fetch(`https://api.github.com${path}`, {
@@ -297,12 +300,13 @@ async function githubRequest(path, options = {}) {
       lastErr = err;
     } catch (err) {
       if (err.code === "bad" || err.code === "perm" || err.code === "missing") throw err;
-      const offline = err.name === "AbortError" || err.name === "TypeError" || /Failed to fetch|NetworkError|Load failed|aborted/i.test(String(err.message || ""));
+      const timedOut = err.name === "AbortError";
+      const offline = timedOut || err.name === "TypeError" || /Failed to fetch|NetworkError|Load failed/i.test(String(err.message || ""));
       if (offline) {
         const net = new Error("github");
-        net.code = "offline";
+        net.code = timedOut ? "timeout" : "offline";
         lastErr = net;
-        if (attempt === 1) throw net;
+        if (timedOut || attempt === 1) throw net;
       } else {
         lastErr = err;
         if (!isRetryable(err) && err.code && err.code !== "fail") throw err;
@@ -395,8 +399,8 @@ function mergeArchives(local, remote) {
 function utf8Base64(text) {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x4000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x4000));
   }
   return btoa(binary);
 }
@@ -725,7 +729,11 @@ async function pushListed(opts = {}) {
     }
     return;
   }
-  setMessage("正在保存进策展列表…");
+  const uploadBytes = (opts.ids || []).reduce((sum, id) => {
+    const show = (payload.shows || []).find((item) => item.id === id);
+    return sum + (show && !show._partial ? showFileBody(show).length : 0);
+  }, 0);
+  setMessage(uploadBytes > 800000 ? "正在上传，文件比较大，请留在这一页等它写完。" : "正在保存进策展列表…");
   try {
     const merged = await githubSave(payload, opts);
     if (merged) rememberKnownShows(merged.shows);
