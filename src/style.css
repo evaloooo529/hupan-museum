@@ -811,8 +811,8 @@ button:disabled {
 @media (max-width: 860px) {
   #app {
     grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
-    height: auto;
+    grid-template-rows: minmax(160px, 40vh) minmax(0, 1fr);
+    height: 100%;
     min-height: 100%;
   }
 
@@ -820,12 +820,14 @@ button:disabled {
     width: auto;
     min-width: 0;
     max-width: none;
+    max-height: 40vh;
     border-right: 0;
     border-bottom: 1px solid rgba(47, 95, 191, 0.18);
   }
 
   #viewport {
-    height: 72vh;
+    height: auto;
+    min-height: 0;
   }
 }
 
